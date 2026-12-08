@@ -332,7 +332,10 @@ body{font-family:'Roboto',Arial,sans-serif;padding:10px;background-color:#f4f6f9
 .iframe-container iframe{width:100%;height:100%;border:none}
 .edit-auth-bottom{display:flex;gap:10px;justify-content:center;margin:20px 0;background:#f8f9fa;padding:15px;border-radius:6px}
 .edit-auth-bottom .form-group{flex:1;margin-bottom:0}
+  .pago-badge{background:#16a34a;color:#ffffff;font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;letter-spacing:0.3px;display:inline-flex;align-items:center;gap:3px;box-shadow:0 1px 3px rgba(22,163,74,0.35)}
+.event-card.finalized .pago-badge{background:#16a34a !important;color:#ffffff !important;opacity:0.9}
 </style>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 <div class="status-notification" id="statusNotification"></div>
@@ -585,6 +588,85 @@ const SHEET_ID='1zsIUvR7eHuk3A0rgjnKBv1niPPKTrdF9FW31onlevgA';
 const RANGE='Respostas ao formulário 2!A:BE';
 const API_KEY='AIzaSyAtHI0KGE9dWSQIQQtQLS95i3kuLTD0bSM';
 const DELETE_PASSWORD='Adm456';
+  const SUPABASE_URL='https://ddtiraoxbxexstozncwj.supabase.co';
+const SUPABASE_KEY='sb_publishable_JJBVWA5QR9N9WZTJ_PROcA_PaioDgKR';
+const supabaseClient=window.supabase?window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY):null;
+
+let paymentsByLinkId={};
+let paymentsByOrderNum={};
+let paymentsByOrderNumNorm={};
+let paymentsRealtimeStarted=false;
+
+function normalizeOrderNum(val){
+  return String(val||'').trim().replace(/^0+/,'');
+}
+
+function indexPaymentRecord(reg){
+  if(!reg)return;
+  if(reg.link_id)paymentsByLinkId[String(reg.link_id).trim()]=reg;
+  if(reg.pedido_numero){
+    const raw=String(reg.pedido_numero).trim();
+    paymentsByOrderNum[raw]=reg;
+    const norm=normalizeOrderNum(raw);
+    if(norm)paymentsByOrderNumNorm[norm]=reg;
+  }
+}
+
+async function fetchSupabasePayments(){
+  if(!supabaseClient)return;
+  try{
+    const{data,error}=await supabaseClient
+      .from('pagamentos_mundo_carol')
+      .select('link_id,pedido_numero,status,metodo_pagamento,payment_link')
+      .order('id',{ascending:false})
+      .limit(1000);
+    if(error||!data)return;
+    paymentsByLinkId={};
+    paymentsByOrderNum={};
+    paymentsByOrderNumNorm={};
+    data.forEach(indexPaymentRecord);
+  }catch(e){
+    console.warn('Aviso Supabase pagamentos:',e);
+  }
+}
+
+function getPagamentoConfirmadoInfo(row){
+  const orderNumRaw=getOrderNumber(row);
+  const orderNumNorm=normalizeOrderNum(orderNumRaw);
+  const linkIdRow=String(row[53]||'').trim();
+  const reg=(linkIdRow&&paymentsByLinkId[linkIdRow])
+    ||(orderNumRaw&&paymentsByOrderNum[orderNumRaw])
+    ||(orderNumNorm&&paymentsByOrderNumNorm[orderNumNorm])
+    ||null;
+  if(!reg)return{isPago:false,status:'',metodo:'',paymentLink:''};
+  return{
+    isPago:String(reg.status||'').toLowerCase()==='pago',
+    status:reg.status||'',
+    metodo:reg.metodo_pagamento||'',
+    paymentLink:reg.payment_link||''
+  };
+}
+
+function initPaymentsRealtime(){
+  if(!supabaseClient||paymentsRealtimeStarted)return;
+  paymentsRealtimeStarted=true;
+  try{
+    supabaseClient
+      .channel('painel-pagamentos-mc')
+      .on('postgres_changes',{event:'*',schema:'public',table:'pagamentos_mundo_carol'},payload=>{
+        if(payload.new){
+          indexPaymentRecord(payload.new);
+          applyCurrentFilter();
+          if(String(payload.new.status||'').toLowerCase()==='pago'){
+            showNotification(`💰 Pagamento confirmado! Pedido #${payload.new.pedido_numero||''}`,'success');
+          }
+        }
+      })
+      .subscribe();
+  }catch(e){
+    console.warn('Realtime pagamentos não iniciado:',e);
+  }
+}
 
 let allEvents=[];
 let currentFilter='today';
@@ -1000,7 +1082,10 @@ async function fetchData(){
   try{
     showNotification('📥 Carregando dados...','info');
     const url=`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${encodeURIComponent(RANGE)}?majorDimension=ROWS&key=${API_KEY}`;
-    const response=await fetch(url);
+    const[response]=await Promise.all([
+  fetch(url),
+  fetchSupabasePayments()
+]);
     if(!response.ok)throw new Error(`HTTP ${response.status}`);
     const data=await response.json();
     const rows=(data.values&&data.values.length>1)?data.values.slice(1):[];
@@ -1087,6 +1172,7 @@ function displayEvents(events){
     const isPrinted=getPrintStatus(row);
     const hasItems=Boolean(itemsCache[event.rowNumber]);
     const formaPagamento=getFormaPagamento(row);
+    const pagoInfo=getPagamentoConfirmadoInfo(row);
     const orderNumber=getOrderNumber(row);
     const cupomInfo=getCupomInfo(row);
     const isOutraCidadeEvent=isOutraCidade(row);
@@ -1151,6 +1237,7 @@ function displayEvents(events){
               ${anonimoInfo.isAnonimo?'<span class="anonimo-badge">ANÔNIMO</span>':''}
             </div>
             <div class="client-info-right">
+              ${pagoInfo.isPago?'<span class="pago-badge" title="Pagamento confirmado pela Pagar.me">✅ PAGO</span>':''}
               <span class="payment-info">${escapeHtml(formaPagamento)}</span>
             </div>
           </div>
@@ -2015,19 +2102,12 @@ document.addEventListener('DOMContentLoaded',function(){
   currentDisplayDate=new Date();
   updateDateTitle(currentDisplayDate);
   fetchData();
+  initPaymentsRealtime();
   refreshInterval=setInterval(fetchData,autoRefreshTime);
   setInterval(updateRefreshProgress,1000);
   alertCheckInterval=setInterval(checkForLateOrders,30000);
 
-  const modals=['printModal','itemsModal','codeModal','confirmationModal','editModal','addOrderModal'];
-  modals.forEach(modalId=>{
-    const modal=document.getElementById(modalId);
-    if(modal){
-      modal.addEventListener('click',function(e){
-        if(e.target===modal)modal.style.display='none';
-      });
-    }
-  });
+ 
 
   document.getElementById('searchInput').addEventListener('keyup',function(e){
     if(e.key==='Enter')performSearch();
