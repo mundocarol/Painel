@@ -1106,9 +1106,8 @@ let lojaStatus={offline_data:null,motivo:null};
 let allManualOrders=[];
 let allRotas=[];
 let allRotaItens=[];
-let routeInfoBySheetRow={};
-let routeInfoByManualId={};
-
+let routeInfoByUid={};
+  
 // Estado da interface
 let allEvents=[];
 let currentFilter='today';
@@ -1339,24 +1338,112 @@ async function fetchRotasAndItens(){
   }catch(e){console.warn('Erro rotas:',e)}
 }
 
+function normTxt(s){return String(s||'').trim().toLowerCase().replace(/\s+/g,' ')}
+function cleanDateOnly(s){return normTxt(String(s||'').split(' - ')[0])}
+function onlyDigits(s){return String(s||'').replace(/\D/g,'')}
+
+function findMatchingSheetEventForRotaItem(item,sheetEvents,usedSheetUids){
+  const itemNome=normTxt(item.cliente_nome);
+  const itemData=cleanDateOnly(item.data_entrega);
+  const itemProd=normTxt(item.produto);
+  const itemTel=onlyDigits(item.cliente_telefone);
+  const itemPed=normTxt(item.numero_pedido);
+  if(!itemNome)return null;
+
+  const candidatos=(fn)=>sheetEvents.filter(ev=>{
+    if(usedSheetUids&&usedSheetUids.has(ev.uid))return false;
+    return fn(ev);
+  });
+
+  const pickClosest=(lista)=>{
+    if(lista.length===0)return null;
+    if(lista.length===1)return lista[0];
+    const refRow=Number(item.sheet_row)||2;
+    const abaixo=lista.filter(ev=>ev.rowNumber>=refRow);
+    const pool=abaixo.length>0?abaixo:lista;
+    return pool.sort((a,b)=>Math.abs(a.rowNumber-refRow)-Math.abs(b.rowNumber-refRow))[0];
+  };
+
+  let match=pickClosest(candidatos(ev=>{
+    const r=ev.data;
+    if(normTxt(r[1])!==itemNome)return false;
+    if(itemData&&cleanDateOnly(r[15])!==itemData)return false;
+    if(itemProd&&normTxt(r[3])!==itemProd)return false;
+    if(itemPed&&normTxt(getOrderNumber(r))===itemPed)return true;
+    if(itemTel&&onlyDigits(r[2])===itemTel)return true;
+    return !itemPed&&!itemTel;
+  }));
+  if(match)return match;
+
+  match=pickClosest(candidatos(ev=>{
+    const r=ev.data;
+    return normTxt(r[1])===itemNome&&(!itemData||cleanDateOnly(r[15])===itemData)&&(!itemProd||normTxt(r[3])===itemProd);
+  }));
+  if(match)return match;
+
+  if(itemPed){
+    match=pickClosest(candidatos(ev=>{
+      const r=ev.data;
+      return normTxt(r[1])===itemNome&&normTxt(getOrderNumber(r))===itemPed;
+    }));
+    if(match)return match;
+  }
+
+  if(itemTel){
+    match=pickClosest(candidatos(ev=>{
+      const r=ev.data;
+      return normTxt(r[1])===itemNome&&onlyDigits(r[2])===itemTel&&(!itemData||cleanDateOnly(r[15])===itemData);
+    }));
+    if(match)return match;
+  }
+
+  return null;
+}
+
+async function resolveLiveSheetRow(event){
+  if(!event||event.source!=='sheets')return event?event.rowNumber:null;
+  try{
+    const url=`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${encodeURIComponent(RANGE)}?majorDimension=ROWS&key=${API_KEY}`;
+    const resp=await fetch(url);
+    if(resp.ok){
+      const d=await resp.json();
+      const rows=(d.values&&d.values.length>1)?d.values.slice(1):[];
+      const freshSheetEvents=rows.map((row,idx)=>({uid:'sheets_'+(idx+2),rowNumber:idx+2,data:row}));
+      const matched=findMatchingSheetEventForRotaItem({
+        cliente_nome:event.data[1]||'',
+        cliente_telefone:event.data[2]||'',
+        data_entrega:event.data[15]||'',
+        produto:event.data[3]||'',
+        numero_pedido:getOrderNumber(event.data),
+        sheet_row:event.rowNumber
+      },freshSheetEvents,null);
+      if(matched)return matched.rowNumber;
+    }
+  }catch(e){}
+  return event.rowNumber;
+}
+
 function rebuildRouteLookups(){
-  routeInfoBySheetRow={};
-  routeInfoByManualId={};
+  routeInfoByUid={};
   const rotasById={};
   allRotas.forEach(r=>{rotasById[r.id]=r});
+  const sheetEvents=allEvents.filter(ev=>ev.source==='sheets');
+  const usedSheetUids=new Set();
+
   allRotaItens.forEach(item=>{
     const rota=rotasById[item.rota_id];
-    if(!rota)return;
-    if(item.tipo==='entrega'){
-      if(item.origem==='sheets'&&item.sheet_row){
-        routeInfoBySheetRow[item.sheet_row]={rota,item};
-      }else if(item.origem==='manual'&&item.manual_id){
-        routeInfoByManualId[item.manual_id]={rota,item};
+    if(!rota||item.tipo!=='entrega')return;
+    if(item.origem==='manual'&&item.manual_id){
+      routeInfoByUid['manual_'+item.manual_id]={rota,item};
+    }else if(item.origem==='sheets'){
+      const matched=findMatchingSheetEventForRotaItem(item,sheetEvents,usedSheetUids);
+      if(matched){
+        usedSheetUids.add(matched.uid);
+        routeInfoByUid[matched.uid]={rota,item};
       }
     }
   });
 }
-
 function initOperacaoRealtime(){
   if(!supabaseOperacao||opRealtimeStarted)return;
   opRealtimeStarted=true;
@@ -1444,7 +1531,7 @@ function rebuildAllEventsList(){
       rowNumber:index+2,
       id:(row[15]||'')+(row[16]||'')+(row[3]||''),
       deliveryTime:extractStartTime(row[16]||row[43]||''),
-      status:getEventStatus(row,'sheets',index+2),
+      status:0,
       deliveryDate:row[15]||'',
       startTime:extractStartTime(row[16]||row[43]||''),
       isOutraCidade:isOutraCidade(row),
@@ -1453,7 +1540,12 @@ function rebuildAllEventsList(){
     .filter(event=>event.data.some(cell=>cell!==undefined&&cell!==null&&String(cell).trim()!==''));
 
   const manualEvents=allManualOrders.map(manualOrderToEvent);
-  allEvents=sortEventsByDeliveryTime([...sheetEvents,...manualEvents]);
+  allEvents=[...sheetEvents,...manualEvents];
+  rebuildRouteLookups();
+  allEvents.forEach(ev=>{
+    ev.status=getEventStatus(ev.data,ev.source,ev.source==='manual'?ev.manualId:ev.rowNumber);
+  });
+  allEvents=sortEventsByDeliveryTime(allEvents);
 
   itemsCache={};
   allEvents.forEach(event=>{
@@ -1493,8 +1585,8 @@ function getConferenteNameFromCode(codigo){if(!codigo||!codigo.includes(' - '))r
 function getMontadorStatus(eventData){const colunaU=eventData[20]||'';const horaMontador=eventData[44]||'';return{hasMontador:String(colunaU).trim()!=='',montador:String(colunaU).trim(),horaMontador:horaMontador}}
 
 function getEntregadorStatus(eventData,source,idRef){
-  let routeInfo=null;
-  if(source==='sheets')routeInfo=routeInfoBySheetRow[idRef]||null;
+  const uid=(source==='manual'?'manual_':'sheets_')+idRef;
+  const routeInfo=routeInfoByUid[uid]||null;
   else if(source==='manual')routeInfo=routeInfoByManualId[idRef]||null;
 
   const colunaH=String(eventData[7]||'').trim();
@@ -2546,17 +2638,23 @@ async function saveCurrentRota(){
   if(!entregador){showNotification('❌ Selecione ou digite o nome do entregador','error');return}
   if(rotaSequenceDraft.length===0){showNotification('❌ Clique em pelo menos 1 card ou adicione uma parada','error');return}
 
-  showLoading('Salvando rota sequencial...');
+  showLoading('Sincronizando planilha e salvando rota...');
   try{
-    // Revalida rotas existentes no Supabase para garantir sequência 1, 2, 3 sem colisão
-    await fetchRotasAndItens();
+    // Busca linhas frescas da planilha agora para nunca usar linha antiga
+    const url=`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${encodeURIComponent(RANGE)}?majorDimension=ROWS&key=${API_KEY}`;
+    const[resp]=await Promise.all([fetch(url),fetchRotasAndItens()]);
+    let freshSheetEvents=[];
+    if(resp.ok){
+      const d=await resp.json();
+      const rows=(d.values&&d.values.length>1)?d.values.slice(1):[];
+      freshSheetEvents=rows.map((row,idx)=>({uid:'sheets_'+(idx+2),rowNumber:idx+2,data:row}));
+    }
 
     let numeroRota=parseInt(document.getElementById('rotaNumeroInput').value,10)||1;
     if(!editingRotaId){
       numeroRota=getNextSequentialRotaNumber(dataBR,entregador);
       document.getElementById('rotaNumeroInput').value=numeroRota;
     }else{
-      // Proteção: não deixar apagar/perder entregas já concluídas mesmo se houve update no App
       const itensBanco=allRotaItens.filter(it=>it.rota_id===editingRotaId);
       const concluidosBanco=itensBanco.filter(it=>it.status==='concluido'||it.status==='problema');
       concluidosBanco.forEach(c=>{
@@ -2569,14 +2667,13 @@ async function saveCurrentRota(){
           rotaSequenceDraft[idxNoDraft].fotos_json=c.fotos_json;
           rotaSequenceDraft[idxNoDraft].concluido_em=c.concluido_em;
         }else{
-          // Se concluiu enquanto a tela estava aberta, recoloca para proteger histórico
           rotaSequenceDraft.unshift({...c,uid:c.tipo==='entrega'?(c.origem==='manual'?'manual_'+c.manual_id:'sheets_'+c.sheet_row):('parada_'+c.id)});
         }
       });
     }
 
-    const oldSheetsRows=editingRotaId
-      ? allRotaItens.filter(it=>it.rota_id===editingRotaId&&it.origem==='sheets'&&it.sheet_row).map(it=>it.sheet_row)
+    const oldSheetsItems=editingRotaId
+      ? allRotaItens.filter(it=>it.rota_id===editingRotaId&&it.origem==='sheets')
       : [];
     const oldManualIds=editingRotaId
       ? allRotaItens.filter(it=>it.rota_id===editingRotaId&&it.origem==='manual'&&it.manual_id).map(it=>it.manual_id)
@@ -2597,39 +2694,48 @@ async function saveCurrentRota(){
       rotaId=inserted.id;
     }
 
-    const itensPayload=rotaSequenceDraft.map((item,idx)=>({
-      rota_id:rotaId,
-      ordem:idx+1,
-      tipo:item.tipo,
-      origem:item.origem,
-      sheet_row:item.sheet_row||null,
-      manual_id:item.manual_id||null,
-      numero_pedido:item.numero_pedido||null,
-      cliente_nome:item.cliente_nome||null,
-      cliente_telefone:item.cliente_telefone||null,
-      presenteado_nome:item.presenteado_nome||null,
-      presenteado_telefone:item.presenteado_telefone||null,
-      produto:item.produto||null,
-      endereco:item.endereco||null,
-      referencia:item.referencia||null,
-      data_entrega:item.data_entrega||dataBR,
-      horario_entrega:item.horario_entrega||null,
-      forma_pagamento:item.forma_pagamento||null,
-      parada_titulo:item.parada_titulo||null,
-      parada_descricao:item.parada_descricao||null,
-      observacoes:item.observacoes||null,
-      status:item.status||'pendente',
-      recebedor:item.recebedor||null,
-      problema:item.problema||null,
-      hora_conclusao:item.hora_conclusao||null,
-      fotos_json:item.fotos_json||[],
-      concluido_em:item.concluido_em||null
-    }));
+    // Atualiza sheet_row para a linha real atual antes de gravar no Supabase
+    const usedForSave=new Set();
+    const itensPayload=rotaSequenceDraft.map((item,idx)=>{
+      let liveRow=item.sheet_row||null;
+      if(item.tipo==='entrega'&&item.origem==='sheets'&&freshSheetEvents.length>0){
+        const matched=findMatchingSheetEventForRotaItem(item,freshSheetEvents,usedForSave);
+        if(matched){liveRow=matched.rowNumber;usedForSave.add(matched.uid)}
+      }
+      item._liveSheetRow=liveRow;
+      return{
+        rota_id:rotaId,
+        ordem:idx+1,
+        tipo:item.tipo,
+        origem:item.origem,
+        sheet_row:liveRow,
+        manual_id:item.manual_id||null,
+        numero_pedido:item.numero_pedido||null,
+        cliente_nome:item.cliente_nome||null,
+        cliente_telefone:item.cliente_telefone||null,
+        presenteado_nome:item.presenteado_nome||null,
+        presenteado_telefone:item.presenteado_telefone||null,
+        produto:item.produto||null,
+        endereco:item.endereco||null,
+        referencia:item.referencia||null,
+        data_entrega:item.data_entrega||dataBR,
+        horario_entrega:item.horario_entrega||null,
+        forma_pagamento:item.forma_pagamento||null,
+        parada_titulo:item.parada_titulo||null,
+        parada_descricao:item.parada_descricao||null,
+        observacoes:item.observacoes||null,
+        status:item.status||'pendente',
+        recebedor:item.recebedor||null,
+        problema:item.problema||null,
+        hora_conclusao:item.hora_conclusao||null,
+        fotos_json:item.fotos_json||[],
+        concluido_em:item.concluido_em||null
+      };
+    });
 
     const{error:errItens}=await supabaseOperacao.from('rota_itens').insert(itensPayload);
     if(errItens)throw errItens;
 
-    // Espelhar na planilha e em entregas_manuais
     const newSheetsRows=new Set();
     const newManualIds=new Set();
 
@@ -2642,18 +2748,22 @@ async function saveCurrentRota(){
         hVal+=` - ${it.recebedor} ${it.hora_conclusao||''}`.trim();
         if(it.problema)hVal+=` (Problema: ${it.problema})`;
       }
-      if(it.origem==='sheets'&&it.sheet_row){
-        newSheetsRows.add(it.sheet_row);
-        await saveToSpreadsheet({senha:'562938',linha:it.sheet_row,numero_pedido:it.numero_pedido||'',tipo:'entregador',entregador:hVal});
+      if(it.origem==='sheets'&&it._liveSheetRow){
+        newSheetsRows.add(it._liveSheetRow);
+        await saveToSpreadsheet({senha:'562938',linha:it._liveSheetRow,numero_pedido:it.numero_pedido||'',tipo:'entregador',entregador:hVal});
       }else if(it.origem==='manual'&&it.manual_id){
         newManualIds.add(it.manual_id);
         await supabaseOperacao.from('entregas_manuais').update({entregador:hVal}).eq('id',it.manual_id);
       }
     }
 
-    for(const rRow of oldSheetsRows){
-      if(!newSheetsRows.has(rRow)){
-        await saveToSpreadsheet({senha:'562938',linha:rRow,numero_pedido:'',tipo:'entregador',entregador:''});
+    const usedForOld=new Set();
+    for(const oldIt of oldSheetsItems){
+      const matchedOld=freshSheetEvents.length>0?findMatchingSheetEventForRotaItem(oldIt,freshSheetEvents,usedForOld):null;
+      const oldRow=matchedOld?matchedOld.rowNumber:null;
+      if(oldRow&&!newSheetsRows.has(oldRow)){
+        usedForOld.add(matchedOld.uid);
+        await saveToSpreadsheet({senha:'562938',linha:oldRow,numero_pedido:oldIt.numero_pedido||'',tipo:'entregador',entregador:''});
       }
     }
     for(const mId of oldManualIds){
@@ -2678,14 +2788,12 @@ async function deleteCurrentRota(){
   const rotaAtual=allRotas.find(r=>r.id===editingRotaId);
   if(!rotaAtual)return;
 
-  // Proteção: não excluir se houver entregas concluídas
   const itens=allRotaItens.filter(it=>it.rota_id===editingRotaId);
   if(itens.some(it=>it.status==='concluido'||it.status==='problema')){
     showNotification('🔒 Não é possível excluir uma rota que já tem entrega concluída!','error');
     return;
   }
 
-  // Proteção sequencial: só permite excluir a última rota do entregador naquela data
   const maxNum=allRotas
     .filter(r=>r.data_rota===rotaAtual.data_rota&&r.entregador.toLowerCase()===rotaAtual.entregador.toLowerCase())
     .reduce((m,r)=>Math.max(m,Number(r.numero_rota)||0),0);
@@ -2697,10 +2805,23 @@ async function deleteCurrentRota(){
   if(!confirm(`Excluir a ${rotaAtual.numero_rota}ª Rota de ${rotaAtual.entregador}? Os pedidos voltarão a ficar disponíveis.`))return;
   showLoading('Excluindo rota...');
   try{
+    const url=`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${encodeURIComponent(RANGE)}?majorDimension=ROWS&key=${API_KEY}`;
+    const resp=await fetch(url);
+    let freshSheetEvents=[];
+    if(resp.ok){
+      const d=await resp.json();
+      const rows=(d.values&&d.values.length>1)?d.values.slice(1):[];
+      freshSheetEvents=rows.map((row,idx)=>({uid:'sheets_'+(idx+2),rowNumber:idx+2,data:row}));
+    }
+    const usedDel=new Set();
     for(const it of itens){
       if(it.tipo!=='entrega')continue;
-      if(it.origem==='sheets'&&it.sheet_row){
-        await saveToSpreadsheet({senha:'562938',linha:it.sheet_row,numero_pedido:it.numero_pedido||'',tipo:'entregador',entregador:''});
+      if(it.origem==='sheets'){
+        const m=findMatchingSheetEventForRotaItem(it,freshSheetEvents,usedDel);
+        if(m){
+          usedDel.add(m.uid);
+          await saveToSpreadsheet({senha:'562938',linha:m.rowNumber,numero_pedido:it.numero_pedido||'',tipo:'entregador',entregador:''});
+        }
       }else if(it.origem==='manual'&&it.manual_id){
         await supabaseOperacao.from('entregas_manuais').update({entregador:''}).eq('id',it.manual_id);
       }
