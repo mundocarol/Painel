@@ -2380,34 +2380,44 @@ function loadRotaForEdit(rotaId){
   updateRotaBannerTitle();
 
   const itens=allRotaItens.filter(it=>it.rota_id===rotaId).sort((a,b)=>a.ordem-b.ordem);
-  rotaSequenceDraft=itens.map(it=>({
-    id:it.id,
-    tipo:it.tipo,
-    origem:it.origem,
-    sheet_row:it.sheet_row,
-    manual_id:it.manual_id,
-    uid:it.tipo==='entrega'?(it.origem==='manual'?'manual_'+it.manual_id:'sheets_'+it.sheet_row):('parada_'+it.id),
-    numero_pedido:it.numero_pedido||'',
-    cliente_nome:it.cliente_nome||'',
-    cliente_telefone:it.cliente_telefone||'',
-    presenteado_nome:it.presenteado_nome||'',
-    presenteado_telefone:it.presenteado_telefone||'',
-    produto:it.produto||'',
-    endereco:it.endereco||'',
-    referencia:it.referencia||'',
-    data_entrega:it.data_entrega||'',
-    horario_entrega:it.horario_entrega||'',
-    forma_pagamento:it.forma_pagamento||'',
-    parada_titulo:it.parada_titulo||'',
-    parada_descricao:it.parada_descricao||'',
-    observacoes:it.observacoes||'',
-    status:it.status||'pendente',
-    recebedor:it.recebedor||'',
-    problema:it.problema||'',
-    hora_conclusao:it.hora_conclusao||'',
-    fotos_json:it.fotos_json||[],
-    concluido_em:it.concluido_em||null
-  }));
+  const sheetEvs=allEvents.filter(e=>e.source==='sheets');
+  const usedLoad=new Set();
+
+  rotaSequenceDraft=itens.map(it=>{
+    let liveUid=it.tipo==='entrega'?(it.origem==='manual'?'manual_'+it.manual_id:'sheets_'+it.sheet_row):('parada_'+it.id);
+    if(it.tipo==='entrega'&&it.origem==='sheets'){
+      const m=findMatchingSheetEventForRotaItem(it,sheetEvs,usedLoad);
+      if(m){liveUid=m.uid;usedLoad.add(m.uid)}
+    }
+    return{
+      id:it.id,
+      tipo:it.tipo,
+      origem:it.origem,
+      sheet_row:it.sheet_row,
+      manual_id:it.manual_id,
+      uid:liveUid,
+      numero_pedido:it.numero_pedido||'',
+      cliente_nome:it.cliente_nome||'',
+      cliente_telefone:it.cliente_telefone||'',
+      presenteado_nome:it.presenteado_nome||'',
+      presenteado_telefone:it.presenteado_telefone||'',
+      produto:it.produto||'',
+      endereco:it.endereco||'',
+      referencia:it.referencia||'',
+      data_entrega:it.data_entrega||'',
+      horario_entrega:it.horario_entrega||'',
+      forma_pagamento:it.forma_pagamento||'',
+      parada_titulo:it.parada_titulo||'',
+      parada_descricao:it.parada_descricao||'',
+      observacoes:it.observacoes||'',
+      status:it.status||'pendente',
+      recebedor:it.recebedor||'',
+      problema:it.problema||'',
+      hora_conclusao:it.hora_conclusao||'',
+      fotos_json:it.fotos_json||[],
+      concluido_em:it.concluido_em||null
+    };
+  });
 
   renderRotasExistentesBar();
   renderRotaSequence();
@@ -2506,7 +2516,10 @@ function renderRotaSequence(){
             <button class="btn btn-default btn-small" style="min-height:20px;min-width:24px;padding:1px 5px;" onclick="moveSequenceItem(${idx},-1)" ${idx===0?'disabled':''}>▲</button>
             <button class="btn btn-default btn-small" style="min-height:20px;min-width:24px;padding:1px 5px;" onclick="moveSequenceItem(${idx},1)" ${idx===rotaSequenceDraft.length-1?'disabled':''}>▼</button>
             <button class="btn btn-danger btn-small" style="min-height:20px;min-width:24px;padding:1px 5px;" onclick="removeSequenceItem(${idx})">✕</button>
-          `:''}
+          `:(isParada
+            ?`<button class="btn btn-danger btn-small" style="min-height:20px;padding:1px 6px;font-size:10px;" onclick="reopenParadaInRota(${idx})">↩️ Reabrir Parada</button>`
+            :`<button class="btn btn-primary btn-small" style="min-height:20px;padding:1px 6px;font-size:10px;" onclick="viewDriverInfo('${escapeHtml(item.uid)}')">✏️ Editar / Desfazer Baixa</button>`
+          )}
         </div>
       </div>
     </div>`;
@@ -2628,6 +2641,25 @@ function removeSequenceItem(idx){
   applyCurrentFilter();
 }
 
+
+async function reopenParadaInRota(idx){
+  const item=rotaSequenceDraft[idx];
+  if(!item||item.tipo!=='parada')return;
+  if(!confirm('Reabrir esta Parada Extra como Pendente?'))return;
+  if(item.id){
+    await supabaseOperacao.from('rota_itens').update({
+      status:'pendente',recebedor:null,hora_conclusao:null,concluido_em:null
+    }).eq('id',item.id);
+  }
+  item.status='pendente';
+  item.recebedor='';
+  item.hora_conclusao='';
+  item.concluido_em=null;
+  await fetchRotasAndItens();
+  renderRotaSequence();
+  showNotification('↩️ Parada Extra reaberta como Pendente!','info');
+}
+  
 async function saveCurrentRota(){
   if(!supabaseOperacao){showNotification('❌ Novo Supabase não conectado','error');return}
   const dataBR=ymdToBR(document.getElementById('rotaDataPicker').value);
@@ -2846,40 +2878,192 @@ function viewDriverInfo(uid){
   const idRef=event.source==='manual'?event.manualId:event.rowNumber;
   const ent=getEntregadorStatus(event.data,event.source,idRef);
   const body=document.getElementById('driverInfoBody');
+  const safeUid=escapeHtml(uid);
 
-  if(!ent.hasRoute&&!ent.isDelivered){
+  if(!ent.hasRoute&&!ent.isDelivered&&!ent.inRoute){
     body.innerHTML=`
       <p style="margin-bottom:10px;">Este pedido ainda <strong>não foi vinculado a nenhuma rota</strong>.</p>
       <p style="color:#475569;">Para garantir o controle exato de cada rota e dos KMs rodados, clique em <strong>🚚 Rotas</strong> e selecione os cards direto no painel.</p>`;
   }else if(ent.hasRoute){
     const {rota,item}=ent.routeInfo;
-    const statusMap={pendente:'🔵 Saiu para entrega (em rota)',concluido:'✅ Entrega confirmada pelo entregador',problema:'⚠️ Entregue com Problema'};
+    const isDone=(item.status==='concluido'||item.status==='problema');
+    const statusMap={pendente:'🔵 Saiu para entrega (em rota)',concluido:'✅ Entrega confirmada',problema:'⚠️ Entregue com Problema'};
+    const now=new Date();
+    const horaPadrao=item.hora_conclusao||`${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+
     let fotosHtml='';
     if(Array.isArray(item.fotos_json)&&item.fotos_json.length>0){
-      fotosHtml='<div style="margin-top:8px;"><strong>Fotos da entrega:</strong><br>'+
+      fotosHtml='<div style="margin:8px 0;"><strong>Fotos da entrega:</strong><br>'+
         item.fotos_json.map((u,i)=>`<a href="${escapeHtml(u)}" target="_blank" style="display:inline-block;margin:4px 8px 0 0;color:#2563eb;font-weight:600;">📷 Foto ${i+1}</a>`).join('')+
         '</div>';
     }
+
     body.innerHTML=`
-      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:10px;margin-bottom:10px;">
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:10px;margin-bottom:12px;">
         <div><strong>Entregador:</strong> ${escapeHtml(rota.entregador)}</div>
-        <div><strong>Rota:</strong> ${rota.numero_rota}ª Rota (${escapeHtml(rota.data_rota)})</div>
-        <div><strong>Ordem na Rota:</strong> #${String(item.ordem).padStart(2,'0')}</div>
+        <div><strong>Rota:</strong> ${rota.numero_rota}ª Rota (${escapeHtml(rota.data_rota)}) · <strong>Ordem:</strong> #${String(item.ordem).padStart(2,'0')}</div>
         <div><strong>Status:</strong> ${statusMap[item.status]||escapeHtml(item.status)}</div>
         ${rota.observacoes?`<div><strong>Obs. da Rota:</strong> ${escapeHtml(rota.observacoes)}</div>`:''}
       </div>
-      ${item.recebedor?`<div><strong>Quem recebeu:</strong> ${escapeHtml(item.recebedor)} ${item.hora_conclusao?'('+escapeHtml(item.hora_conclusao)+')':''}</div>`:''}
-      ${item.problema?`<div style="color:#dc2626;"><strong>Problema relatado:</strong> ${escapeHtml(item.problema)}</div>`:''}
-      ${fotosHtml}`;
+      ${fotosHtml}
+      <div style="background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:12px;margin-top:8px;">
+        <div style="font-weight:700;color:#1e293b;margin-bottom:8px;">${isDone?'✏️ Editar Dados da Baixa':'✅ Dar Baixa Manual pelo Painel'}</div>
+        <div style="display:grid;grid-template-columns:1fr 105px;gap:8px;margin-bottom:8px;">
+          <div class="form-group">
+            <label class="form-label">Quem recebeu *</label>
+            <input type="text" class="form-input" id="diRecebedor" value="${escapeHtml(item.recebedor||'')}" placeholder="Nome de quem recebeu">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Horário</label>
+            <input type="text" class="form-input" id="diHora" value="${escapeHtml(horaPadrao)}" placeholder="HH:MM">
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:10px;">
+          <label class="form-label">Problema / Observação (opcional)</label>
+          <input type="text" class="form-input" id="diProblema" value="${escapeHtml(item.problema||'')}" placeholder="Deixe vazio se foi entregue normalmente">
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;">
+          <button class="btn btn-success" onclick="saveDriverBaixaEdit('${safeUid}')">${isDone?'💾 Salvar Alteração':'✅ Confirmar Baixa'}</button>
+          ${isDone?`<button class="btn btn-danger" onclick="undoDriverBaixa('${safeUid}')">↩️ Desfazer Entrega (Voltar p/ Pendente)</button>`:''}
+        </div>
+      </div>`;
   }else{
     body.innerHTML=`
-      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:10px;">
-        <div><strong>Registro legado na planilha:</strong> ${escapeHtml(ent.entregador)}</div>
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:10px;margin-bottom:12px;">
+        <div><strong>Registro legado na planilha (Coluna H):</strong></div>
+      </div>
+      <div class="form-group" style="margin-bottom:10px;">
+        <label class="form-label">Texto do Entregador / Baixa (Coluna H)</label>
+        <input type="text" class="form-input" id="diLegacyH" value="${escapeHtml(ent.entregador||'')}">
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;">
+        <button class="btn btn-success" onclick="saveLegacyColunaH('${safeUid}', false)">💾 Salvar Edição</button>
+        <button class="btn btn-danger" onclick="saveLegacyColunaH('${safeUid}', true)">↩️ Limpar Entregador</button>
       </div>`;
   }
   document.getElementById('driverInfoModal').style.display='flex';
 }
 function closeDriverInfoModal(){document.getElementById('driverInfoModal').style.display='none'}
+
+async function saveDriverBaixaEdit(uid){
+  const event=findEventByUid(uid);
+  if(!event)return;
+  const idRef=event.source==='manual'?event.manualId:event.rowNumber;
+  const ent=getEntregadorStatus(event.data,event.source,idRef);
+  if(!ent.hasRoute)return;
+
+  const recebedor=(document.getElementById('diRecebedor')?.value||'').trim();
+  const hora=(document.getElementById('diHora')?.value||'').trim();
+  const problema=(document.getElementById('diProblema')?.value||'').trim();
+  if(!recebedor){showNotification('❌ Informe o nome de quem recebeu','error');return}
+
+  const {rota,item}=ent.routeInfo;
+  const novoStatus=problema?'problema':'concluido';
+  const ordemStr=String(item.ordem).padStart(2,'0');
+  let hVal=`${rota.entregador} ${ordemStr} [R${rota.numero_rota}] - ${recebedor}${hora?' '+hora:''}`;
+  if(problema)hVal+=` (Problema: ${problema})`;
+
+  showLoading('Atualizando baixa...');
+  try{
+    const{error}=await supabaseOperacao.from('rota_itens').update({
+      status:novoStatus,
+      recebedor,
+      problema:problema||null,
+      hora_conclusao:hora||null,
+      concluido_em:item.concluido_em||new Date().toISOString()
+    }).eq('id',item.id);
+    if(error)throw error;
+
+    if(event.source==='sheets'){
+      const liveRow=await resolveLiveSheetRow(event);
+      await saveToSpreadsheet({senha:'562938',linha:liveRow,numero_pedido:getOrderNumber(event.data),tipo:'entregador',entregador:hVal});
+    }else if(event.source==='manual'){
+      await supabaseOperacao.from('entregas_manuais').update({entregador:hVal}).eq('id',event.manualId);
+    }
+
+    event.data[7]=hVal;
+    await fetchRotasAndItens();
+    rebuildAllEventsList();
+    applyCurrentFilter();
+    closeDriverInfoModal();
+    showNotification('✅ Dados da entrega atualizados!','success');
+  }catch(e){
+    showNotification('❌ Erro ao atualizar: '+e.message,'error');
+  }finally{
+    hideLoading();
+  }
+}
+
+async function undoDriverBaixa(uid){
+  const event=findEventByUid(uid);
+  if(!event)return;
+  const idRef=event.source==='manual'?event.manualId:event.rowNumber;
+  const ent=getEntregadorStatus(event.data,event.source,idRef);
+  if(!ent.hasRoute)return;
+
+  if(!confirm('Desfazer a confirmação desta entrega?\n\nO pedido voltará para AZUL CLARO (Em Rota / Pendente) e reaparecerá no App do entregador para ser entregue novamente.'))return;
+
+  const {rota,item}=ent.routeInfo;
+  const ordemStr=String(item.ordem).padStart(2,'0');
+  const hValPendente=`${rota.entregador} ${ordemStr} [R${rota.numero_rota}]`;
+
+  showLoading('Desfazendo confirmação...');
+  try{
+    const{error}=await supabaseOperacao.from('rota_itens').update({
+      status:'pendente',
+      recebedor:null,
+      problema:null,
+      hora_conclusao:null,
+      fotos_json:[],
+      concluido_em:null
+    }).eq('id',item.id);
+    if(error)throw error;
+
+    if(event.source==='sheets'){
+      const liveRow=await resolveLiveSheetRow(event);
+      await saveToSpreadsheet({senha:'562938',linha:liveRow,numero_pedido:getOrderNumber(event.data),tipo:'entregador',entregador:hValPendente});
+    }else if(event.source==='manual'){
+      await supabaseOperacao.from('entregas_manuais').update({entregador:hValPendente}).eq('id',event.manualId);
+    }
+
+    event.data[7]=hValPendente;
+    await fetchRotasAndItens();
+    rebuildAllEventsList();
+    applyCurrentFilter();
+    closeDriverInfoModal();
+    showNotification('↩️ Entrega reaberta! Voltou para Pendente na rota.','info');
+  }catch(e){
+    showNotification('❌ Erro ao desfazer entrega: '+e.message,'error');
+  }finally{
+    hideLoading();
+  }
+}
+
+async function saveLegacyColunaH(uid,limpar){
+  const event=findEventByUid(uid);
+  if(!event)return;
+  const novoVal=limpar?'':(document.getElementById('diLegacyH')?.value||'').trim();
+  if(limpar&&!confirm('Limpar o entregador deste pedido e voltar ele para disponível?'))return;
+
+  showLoading('Salvando...');
+  try{
+    if(event.source==='sheets'){
+      const liveRow=await resolveLiveSheetRow(event);
+      await saveToSpreadsheet({senha:'562938',linha:liveRow,numero_pedido:getOrderNumber(event.data),tipo:'entregador',entregador:novoVal});
+    }else if(event.source==='manual'){
+      await supabaseOperacao.from('entregas_manuais').update({entregador:novoVal}).eq('id',event.manualId);
+    }
+    event.data[7]=novoVal;
+    rebuildAllEventsList();
+    applyCurrentFilter();
+    closeDriverInfoModal();
+    showNotification(limpar?'↩️ Entregador removido!':'✅ Registro atualizado!','success');
+  }catch(e){
+    showNotification('❌ Erro: '+e.message,'error');
+  }finally{
+    hideLoading();
+  }
+}
 
 function refreshData(){
   refreshProgress=0;
@@ -3923,6 +4107,10 @@ window.openRelatorioModal=openRelatorioModal;
 window.closeRelatorioModal=closeRelatorioModal;
 window.renderRelatorio=renderRelatorio;
 window.printRelatorio=printRelatorio;
+  window.saveDriverBaixaEdit=saveDriverBaixaEdit;
+window.undoDriverBaixa=undoDriverBaixa;
+window.saveLegacyColunaH=saveLegacyColunaH;
+window.reopenParadaInRota=reopenParadaInRota;
 </script>
 </body>
 </html>
