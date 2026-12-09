@@ -1406,13 +1406,17 @@ function getCupomInfo(eventData){
   if(!cupomText)return'';
   const str=String(cupomText).trim();
   const upper=str.toUpperCase();
-  if(upper==='DESCRIÇÃO'||upper==='DESCRICAO'||upper==='SEM CUPOM'||upper==='NÃO'||upper==='NAO')return'';
+  if(upper.startsWith('DESC:')||upper==='DESCRIÇÃO'||upper==='DESCRICAO'||upper==='SEM CUPOM'||upper==='NÃO'||upper==='NAO')return'';
   const cupomMatch=str.match(/CUPOM:\s*([A-Za-z0-9]+)/i);
-  if(cupomMatch&&cupomMatch[1]){return cupomMatch[1].toUpperCase()}
+  if(cupomMatch&&cupomMatch[1]){
+    const c=cupomMatch[1].toUpperCase();
+    if(c==='DESC'||c==='DESCRI'||c==='DESCRICAO')return'';
+    return c;
+  }
   const codeMatch=str.match(/([A-Za-z0-9]{4,})/);
   if(codeMatch&&codeMatch[1]){
     const c=codeMatch[1].toUpperCase();
-    if(c==='DESCRI'||c==='DESCRICAO')return'';
+    if(c==='DESC'||c==='DESCRI'||c==='DESCRICAO')return'';
     return c;
   }
   return'';
