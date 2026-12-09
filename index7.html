@@ -1587,7 +1587,7 @@ function getMontadorStatus(eventData){const colunaU=eventData[20]||'';const hora
 function getEntregadorStatus(eventData,source,idRef){
   const uid=(source==='manual'?'manual_':'sheets_')+idRef;
   const routeInfo=routeInfoByUid[uid]||null;
-  else if(source==='manual')routeInfo=routeInfoByManualId[idRef]||null;
+ 
 
   const colunaH=String(eventData[7]||'').trim();
   if(routeInfo){
