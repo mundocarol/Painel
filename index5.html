@@ -1394,8 +1394,29 @@ function getItemsFromColunaV(eventData){return eventData[21]||''}
 function getColunaJContent(eventData){return eventData[9]||''}
 function getColunaLContent(eventData){return eventData[11]||''}
 function getColunaRContent(eventData){return eventData[17]||''}
-function getOrderNumber(eventData){const colunaBA=eventData[52]||'';if(colunaBA&&String(colunaBA).trim()!=='')return colunaBA.toString().trim();return''}
-function getCupomInfo(eventData){const cupomText=eventData[50]||'';if(!cupomText)return'';const str=String(cupomText);const cupomMatch=str.match(/CUPOM:\s*([A-Za-z0-9]+)/i);if(cupomMatch&&cupomMatch[1]){return cupomMatch[1].toUpperCase()}const codeMatch=str.match(/([A-Za-z0-9]{4,})/);if(codeMatch&&codeMatch[1]){return codeMatch[1].toUpperCase()}return''}
+function getOrderNumber(eventData){
+  const colunaBA=eventData[52]||'';
+  const val=String(colunaBA).trim();
+  if(!val)return'';
+  if(/^\d{1,3}$/.test(val))return val.padStart(4,'0');
+  return val;
+}
+function getCupomInfo(eventData){
+  const cupomText=eventData[50]||'';
+  if(!cupomText)return'';
+  const str=String(cupomText).trim();
+  const upper=str.toUpperCase();
+  if(upper==='DESCRIÇÃO'||upper==='DESCRICAO'||upper==='SEM CUPOM'||upper==='NÃO'||upper==='NAO')return'';
+  const cupomMatch=str.match(/CUPOM:\s*([A-Za-z0-9]+)/i);
+  if(cupomMatch&&cupomMatch[1]){return cupomMatch[1].toUpperCase()}
+  const codeMatch=str.match(/([A-Za-z0-9]{4,})/);
+  if(codeMatch&&codeMatch[1]){
+    const c=codeMatch[1].toUpperCase();
+    if(c==='DESCRI'||c==='DESCRICAO')return'';
+    return c;
+  }
+  return'';
+}
 function isOutraCidade(eventData){const colunaBD=eventData[55]||'';if(!colunaBD||String(colunaBD).trim()==='')return false;const str=String(colunaBD);return str.includes('OUTRA CIDADE:')||str.includes('CEP:')||str.includes('Frete:')||str.includes('Prazo:')}
 function extractInfoFromBD(colunaBD){if(!colunaBD)return{};const str=String(colunaBD);const info={outraCidade:'',cep:'',frete:'',prazo:'',valor:''};const cidadeMatch=str.match(/OUTRA CIDADE:\s*(.+?)(?=\s*-|$)/i);if(cidadeMatch)info.outraCidade=cidadeMatch[1].trim();const cepMatch=str.match(/CEP:\s*(\d{5}-?\d{3})/i);if(cepMatch)info.cep=cepMatch[1].trim();const freteMatch=str.match(/Frete:\s*(.+?)(?=\s*-|$)/i);if(freteMatch)info.frete=freteMatch[1].trim();const prazoMatch=str.match(/Prazo:\s*(.+?)(?=\s*-|$)/i);if(prazoMatch)info.prazo=prazoMatch[1].trim();const valorMatch=str.match(/Valor:\s*(R\$\s*\d+[.,]\d+)/i);if(valorMatch)info.valor=valorMatch[1].trim();return info}
 function updateEditHistory(updates,editorName){const now=new Date();const dateStr=now.toLocaleDateString('pt-BR');const timeStr=now.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});let changesSummary='';Object.keys(updates).forEach(index=>{changesSummary+=`Campo ${index}, `});changesSummary=changesSummary.replace(/, $/,'');return `[${dateStr} ${timeStr}] ${editorName}: ${changesSummary}`}
