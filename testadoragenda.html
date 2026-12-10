@@ -1,0 +1,470 @@
+<script>
+    window.consultornet = window.consultornet || {};
+
+    window.WEEK_ACTIVE_DAYS = ['Terça','Quarta','Quinta','Sexta'];
+    window.MON_SAT_DAYS = ['Segunda','Sábado'];
+
+    // Desativado para que o corte exato (-30 min antes do fechamento) do Gestor controle o encerramento do dia
+    window.MAX_TIME = 0;
+
+    window.consultornet.schedule = {
+        enable: true,
+
+        zipRanges: [
+            { min: '30000-000', max: '31999-999' },
+            { min: '32600-002', max: '32699-899' },
+            { min: '32000-000', max: '32399-999' },
+            { min: '32400-001', max: '32439-899' },
+            { min: '33230-000', max: '33241-898' },
+            { min: '33399-000', max: '33400-001' },
+            { min: '34000-000', max: '34019-889' },
+            { min: '33805-000', max: '33979-899' },
+            { min: '34505-000', max: '34739-899' },
+            { min: '33010-000', max: '33199-899' },
+            { min: '33200-001', max: '33229-999' }
+        ],
+
+        // No cn-build, 'holidays' bloqueia o dia inteiro. A ponte preenche automaticamente com dias fechados/corte -30min.
+        holidays: [],
+
+        antecedencia: 10,
+
+        // Confere o agendamento de novo ao finalizar o pedido no checkout.
+        checkoutGuard: true,
+
+        whatsapp: {
+            url: 'https://wa.me/5531983238087'
+        },
+
+        cutoffRules: {
+            // Segunda a sexta: após 17:00, bloqueia a primeira rota (07:30) do próximo dia ativo.
+            weekdayFirstRoute: {
+                enabled: true,
+                cutoff: '17:00'
+            },
+            // Sábado: após 12:00, bloqueia a primeira rota do próximo dia ativo (closeSameDay: false para valer a regra -30min do Gestor).
+            saturdayMondayFirstRoute: {
+                enabled: true,
+                cutoff: '12:00',
+                closeSameDay: false
+            }
+        },
+
+        sunday: {
+            enabled: false,
+            cutoffEnabled: true,
+            saturdayCutoff: '12:00'
+        },
+
+        specialDates: [
+            {
+                day: ['25/12/2026','01/01/2027','25/12/2027'],
+                name: 'Natal / Ano Novo',
+                range: { min: '00000-000', max: '99999-999' },
+                intervals: {
+                    periods: ['09:00 às 12:00'],
+                    fsPeriods: ['09:00 às 12:00'],
+                    max: 80
+                }
+            },
+            {
+                day: ['12/06/2027'],
+                name: 'Dia dos Namorados',
+                range: { min: '00000-000', max: '99999-999' },
+                intervals: {
+                    periods: ['07:30 às 11:30','11:30 às 15:30','15:30 às 19:00'],
+                    fsPeriods: ['07:30 às 11:30','11:30 às 15:30','15:30 às 19:00'],
+                    max: 100
+                }
+            },
+            {
+                day: ['08/12/2026','09/02/2027','26/03/2027','21/04/2027','01/05/2027','27/05/2027','15/08/2027','07/09/2027','12/10/2027','02/11/2027','15/11/2027','20/11/2027','08/12/2027'],
+                name: 'Feriados (Escala Padrão)',
+                range: { min: '00000-000', max: '99999-999' },
+                intervals: {
+                    periods: ['09:00 às 10:30','10:30 às 12:30','12:00 às 14:00','13:00 às 15:00'],
+                    fsPeriods: ['09:00 às 10:30','10:30 às 12:30','12:00 às 14:00','13:00 às 15:00'],
+                    max: 60
+                }
+            }
+        ],
+
+        items: [
+            {
+                name: 'Local / Região',
+                range: { min: '00000-000', max: '99999-999' },
+                intervals: [
+                    {
+                        days: WEEK_ACTIVE_DAYS,
+                        periods: ['07:30 às 10:30','08:30 às 11:00','09:30 às 12:00','13:30 às 15:30','14:30 às 16:30','15:30 às 17:30','17:00 às 19:00','19:30 às 21:30'],
+                        fsPeriods: ['07:30 às 10:30','08:30 às 11:00','09:30 às 12:00','13:30 às 15:30','14:30 às 16:30','15:30 às 17:30','17:00 às 19:00','19:30 às 21:30'],
+                        max: 30
+                    },
+                    {
+                        days: MON_SAT_DAYS,
+                        periods: ['09:00 às 10:30','10:30 às 12:30','12:00 às 14:00','13:00 às 15:00'],
+                        fsPeriods: ['09:00 às 10:30','10:30 às 12:30','12:00 às 14:00','13:00 às 15:00'],
+                        max: 30
+                    }
+                ]
+            }
+        ]
+    };
+</script>
+
+<script src="https://cdn.awsli.com.br/1608/1608652/arquivos/cn-build-370c94b2fd859005b3b7.js" type="text/javascript"></script>
+<link href="https://cdn.awsli.com.br/1608/1608652/arquivos/cn-build-deb250f1b1a7f91cd43e.css" rel="stylesheet">
+
+<script>
+function checkAgendamento (){
+    const checkAgendamentoInterval = setInterval(() => {
+        if( $("#root-schedule-cn").length ){
+            clearInterval( checkAgendamentoInterval );
+            observerPeriods();
+        }
+    }, 100);
+
+    setTimeout(() => {
+        clearInterval( checkAgendamentoInterval );
+    }, 5000);
+}
+
+function observerPeriods (){
+    $("#root-schedule-cn .periods").on( "DOMNodeInserted", function() {
+        setTimeout(() => {
+            checkHorarios();
+        }, 100);
+    });
+}
+
+function checkHorarios (){
+    if( parseInt( $(".react-datepicker__day--selected").text() ) != new Date().getDate())
+        return;
+
+    $("#root-schedule-cn .periods .name").each((i, elem) => {
+        const $target = $( elem );
+        const periodText = $target.text().trim();
+        const [horaComeco, minutoComeco] = periodText.split(" às ")[0].split(":").map(Number);
+        const currentTime = new Date();
+        const currentHour = currentTime.getHours();
+        const currentMinute = currentTime.getMinutes();
+        if( currentHour === horaComeco && currentMinute > minutoComeco )
+            $target.closest("label").remove();
+        else if( currentHour > horaComeco )
+            $target.closest("label").remove();
+    });
+}
+
+if( $(".carrinho-checkout").length ){
+    checkAgendamento();
+}
+</script>
+
+<!-- PONTE AGENDA MUNDO CAROL -> LOJA INTEGRADA (SINCRONIZADA COM O GESTOR) -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+(function() {
+  if (!window.consultornet || !window.consultornet.schedule) return;
+
+  const OP_URL = 'https://cwtinzjbjffilxuglufw.supabase.co';
+  const OP_KEY = 'sb_publishable_dRtQpDoA5HPPPCpIEzpL5w_NEk3z-G_';
+  const supa = window.supabase ? window.supabase.createClient(OP_URL, OP_KEY) : null;
+  if (!supa) return;
+
+  const BASE_SCHEDULE = JSON.parse(JSON.stringify(window.consultornet.schedule));
+  let currentAgendaDados = null;
+  let currentLojaOffline = null;
+
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function dateToYMD(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function ymdToBR(ds) {
+    const p = String(ds || '').split('-');
+    return p.length === 3 ? (p[2] + '/' + p[1] + '/' + p[0]) : ds;
+  }
+  function getNowBrasilia() {
+    const d = new Date(Date.now() - 10800000);
+    return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds());
+  }
+
+  function getCloseTimeForDate(dados, dateObj) {
+    const ds = dateToYMD(dateObj);
+    const dow = dateObj.getDay();
+    const ov = (dados.dayOverrides && dados.dayOverrides[ds]) || null;
+    if (ov && ov.closeTime) return ov.closeTime;
+    if (dados.specialDates && dados.specialDates[ds] && dados.specialDates[ds].closeTime) {
+      return dados.specialDates[ds].closeTime;
+    }
+    if (dados.holidays && dados.holidays[ds]) return dados.holidayCloseTime || '14:30';
+    const wd = dados.weekdays && dados.weekdays[String(dow)];
+    return (wd && wd.closeTime) ? wd.closeTime : ((dow === 0 || dow === 1 || dow === 6) ? '14:30' : '18:00');
+  }
+
+  function isClosedByCutoffToday(dados) {
+    const now = getNowBrasilia();
+    const closeStr = getCloseTimeForDate(dados, now);
+    if (!closeStr || !/^\d{2}:\d{2}$/.test(closeStr)) return false;
+    const parts = closeStr.split(':').map(Number);
+    const cutoffMins = (parts[0] * 60 + parts[1]) - (Number(dados.cutoffMinutesBeforeClose ?? 30));
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    return nowMins >= cutoffMins;
+  }
+
+  function filterTodayIndividualCutoffs(slots, isToday, nowMins) {
+    return (slots || []).filter(s => {
+      if (s.paused) return false;
+      if (isToday && s.cutoffHour !== undefined && s.cutoffHour !== '') {
+        const cMins = Number(s.cutoffHour) * 60 + (Number(s.cutoffMinute) || 0);
+        if (nowMins >= cMins) return false;
+      }
+      return true;
+    });
+  }
+
+  function buildStandardItemsFromConfig(dados) {
+    const dayNames = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+    const groups = {};
+    for (let i = 0; i <= 6; i++) {
+      const wd = dados.weekdays && dados.weekdays[String(i)];
+      if (!wd || wd.open === false) continue;
+      const grp = wd.routeGroup || ((i === 1 || i === 6) ? 'mondaySaturdayHoliday' : 'tuesdayToFriday');
+      if (!groups[grp]) groups[grp] = [];
+      groups[grp].push(dayNames[i]);
+    }
+    const intervals = [];
+    Object.entries(groups).forEach(([grp, days]) => {
+      const slots = (dados.routeTimes && dados.routeTimes[grp]) || [];
+      const periods = slots.filter(s => !s.paused).map(s => s.start + ' às ' + s.end);
+      if (periods.length > 0) {
+        intervals.push({ days, periods, fsPeriods: periods, max: 30 });
+      }
+    });
+    return [{
+      name: 'Local / Região',
+      range: { min: '00000-000', max: '99999-999' },
+      intervals
+    }];
+  }
+
+  function getSlotsForDay(dados, ymd, dow) {
+    const ov = (dados.dayOverrides && dados.dayOverrides[ymd]) || {};
+    if (Array.isArray(ov.customSlots) && ov.customSlots.length > 0) return ov.customSlots;
+    if (dados.specialDates && dados.specialDates[ymd]) return dados.specialDates[ymd].horarios || [];
+    if (dados.holidays && dados.holidays[ymd]) return (dados.routeTimes && dados.routeTimes.mondaySaturdayHoliday) || [];
+    if (dow === 0) {
+      const wd0 = dados.weekdays && dados.weekdays['0'];
+      if (ov.unlockSunday || (wd0 && wd0.open)) return (dados.routeTimes && dados.routeTimes.sundayUnlocked) || [];
+      return [];
+    }
+    const wd = dados.weekdays && dados.weekdays[String(dow)];
+    const grp = (wd && wd.routeGroup) || ((dow === 1 || dow === 6) ? 'mondaySaturdayHoliday' : 'tuesdayToFriday');
+    return (dados.routeTimes && dados.routeTimes[grp]) || [];
+  }
+
+  function applyBridgeToSite() {
+    if (!currentAgendaDados) return;
+    const dados = currentAgendaDados;
+    const target = window.consultornet.schedule;
+    const now = getNowBrasilia();
+    const todayYMD = dateToYMD(now);
+    const todayBR = ymdToBR(todayYMD);
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+
+    const holidaysSet = new Set(); // No cn-build, 'holidays' significa DIA FECHADO
+    const closedBRSet = new Set();
+    const specialDatesList = [];
+    const forcedLotados = {};
+
+    // 1. Corte manual (loja_status) + corte automático (-30 min antes de fechar)
+    if (currentLojaOffline) {
+      const offBR = ymdToBR(currentLojaOffline);
+      holidaysSet.add(offBR);
+      closedBRSet.add(offBR);
+    }
+    if (isClosedByCutoffToday(dados)) {
+      holidaysSet.add(todayBR);
+      closedBRSet.add(todayBR);
+    }
+
+    // 2. Domingo aberto por padrão na semana?
+    const sunWd = dados.weekdays && dados.weekdays['0'];
+    target.sunday = Object.assign({}, BASE_SCHEDULE.sunday || {}, {
+      enabled: Boolean(sunWd && sunWd.open)
+    });
+
+    // 3. Feriados cadastrados no Gestor -> no cn-build entram em specialDates (abertos c/ escala reduzida!)
+    Object.keys(dados.holidays || {}).forEach(ymd => {
+      const br = ymdToBR(ymd);
+      if (closedBRSet.has(br)) return;
+      const ov = (dados.dayOverrides && dados.dayOverrides[ymd]) || {};
+      if (ov.closed) return;
+      const slots = (dados.routeTimes && dados.routeTimes.mondaySaturdayHoliday) || [];
+      const periods = filterTodayIndividualCutoffs(slots, ymd === todayYMD, nowMins).map(s => s.start + ' às ' + s.end);
+      if (periods.length === 0) {
+        holidaysSet.add(br);
+        closedBRSet.add(br);
+      } else {
+        specialDatesList.push({
+          day: [br],
+          name: dados.holidays[ymd].descricao || 'Feriado',
+          range: { min: '00000-000', max: '99999-999' },
+          intervals: { periods, fsPeriods: periods, max: 60 }
+        });
+      }
+    });
+
+    // 4. Datas Especiais cadastradas no Gestor
+    Object.entries(dados.specialDates || {}).forEach(([ymd, sp]) => {
+      const br = ymdToBR(ymd);
+      if (closedBRSet.has(br)) return;
+      const ov = (dados.dayOverrides && dados.dayOverrides[ymd]) || {};
+      if (ov.closed) return;
+      const slots = sp.horarios || [];
+      const periods = filterTodayIndividualCutoffs(slots, ymd === todayYMD, nowMins).map(s => s.start + ' às ' + s.end);
+      if (periods.length === 0) {
+        holidaysSet.add(br);
+        closedBRSet.add(br);
+      } else {
+        // Substitui caso já exista como feriado
+        for (let i = specialDatesList.length - 1; i >= 0; i--) {
+          specialDatesList[i].day = specialDatesList[i].day.filter(d => d !== br);
+          if (specialDatesList[i].day.length === 0) specialDatesList.splice(i, 1);
+        }
+        specialDatesList.push({
+          day: [br],
+          name: sp.descricao || 'Data Especial',
+          range: { min: '00000-000', max: '99999-999' },
+          intervals: { periods, fsPeriods: periods, max: 80 }
+        });
+      }
+    });
+
+    // 5. Varre os próximos 45 dias para dias fechados, domingos liberados, cortes individuais de hoje e rotas pausadas/lotadas
+    for (let offset = 0; offset <= 45; offset++) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+      const ymd = dateToYMD(d);
+      const br = ymdToBR(ymd);
+      const dow = d.getDay();
+      const wd = dados.weekdays && dados.weekdays[String(dow)];
+      const ov = (dados.dayOverrides && dados.dayOverrides[ymd]) || {};
+      const isToday = (ymd === todayYMD);
+
+      const isWeekdayClosed = (dow !== 0) && wd && wd.open === false && !ov.forceOpen && !(dados.specialDates && dados.specialDates[ymd]) && !(dados.holidays && dados.holidays[ymd]);
+      if (ov.closed || isWeekdayClosed) {
+        holidaysSet.add(br);
+        closedBRSet.add(br);
+        continue;
+      }
+
+      const hasSlotStates = ov.slotStates && Object.keys(ov.slotStates).length > 0;
+      const hasCustomSlots = Array.isArray(ov.customSlots) && ov.customSlots.length > 0;
+      const isUnlockedSun = (dow === 0 && ov.unlockSunday);
+      const slotsRaw = getSlotsForDay(dados, ymd, dow);
+      const hasIndividualCutoffToday = isToday && slotsRaw.some(s => s.cutoffHour !== undefined && s.cutoffHour !== '');
+
+      if (!closedBRSet.has(br) && (hasSlotStates || hasCustomSlots || isUnlockedSun || hasIndividualCutoffToday)) {
+        let activeSlots = filterTodayIndividualCutoffs(slotsRaw, isToday, nowMins);
+        const states = ov.slotStates || {};
+
+        // Remove rotas pausadas
+        activeSlots = activeSlots.filter(s => states[s.start] !== 'pausado');
+        const periodsDay = activeSlots.map(s => s.start + ' às ' + s.end);
+
+        // Marca rotas lotadas no logMundoCarol
+        periodsDay.forEach(p => {
+          const st = p.split(' às ')[0].trim();
+          if (states[st] === 'lotado') {
+            forcedLotados[br] = forcedLotados[br] || {};
+            forcedLotados[br][p] = 99999;
+          }
+        });
+
+        for (let i = specialDatesList.length - 1; i >= 0; i--) {
+          specialDatesList[i].day = specialDatesList[i].day.filter(x => x !== br);
+          if (specialDatesList[i].day.length === 0) specialDatesList.splice(i, 1);
+        }
+
+        if (periodsDay.length === 0) {
+          holidaysSet.add(br);
+          closedBRSet.add(br);
+        } else {
+          specialDatesList.push({
+            day: [br],
+            name: isUnlockedSun ? 'Domingo Liberado' : 'Agenda do Dia',
+            range: { min: '00000-000', max: '99999-999' },
+            intervals: { periods: periodsDay, fsPeriods: periodsDay, max: 30 }
+          });
+        }
+      }
+    }
+
+    // Remove qualquer data fechada das specialDates
+    const finalSpecials = specialDatesList
+      .map(sp => ({ ...sp, day: sp.day.filter(d => !closedBRSet.has(d)) }))
+      .filter(sp => sp.day.length > 0);
+
+    target.holidays = Array.from(holidaysSet);
+    target.specialDates = finalSpecials;
+    target.items = buildStandardItemsFromConfig(dados);
+
+    try {
+      const log = JSON.parse(localStorage.getItem('logMundoCarol') || '{}');
+      Object.keys(forcedLotados).forEach(br => {
+        log[br] = Object.assign({}, log[br] || {}, forcedLotados[br]);
+      });
+      localStorage.setItem('logMundoCarol', JSON.stringify(log));
+    } catch (e) {}
+  }
+
+  async function loadAllFromSupabase() {
+    try {
+      const [resCfg, resSt] = await Promise.all([
+        supa.from('agenda_config').select('dados').eq('id', 1).maybeSingle(),
+        supa.from('loja_status').select('offline_data').eq('id', 1).maybeSingle()
+      ]);
+      if (!resCfg.error && resCfg.data && resCfg.data.dados) {
+        currentAgendaDados = resCfg.data.dados;
+      }
+      if (!resSt.error && resSt.data) {
+        currentLojaOffline = resSt.data.offline_data || null;
+      }
+      applyBridgeToSite();
+    } catch (err) {
+      console.warn('Ponte agenda site usando padrão:', err);
+    }
+  }
+
+  document.addEventListener('click', function(e) {
+    if (e.target && e.target.closest && e.target.closest('.cn-open-schedule')) {
+      applyBridgeToSite();
+    }
+  }, true);
+
+  setInterval(applyBridgeToSite, 30000);
+  loadAllFromSupabase();
+
+  try {
+    supa.channel('site-agenda-bridge')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'agenda_config' }, p => {
+        if (p.new && p.new.dados) {
+          currentAgendaDados = p.new.dados;
+          applyBridgeToSite();
+        }
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'loja_status' }, p => {
+        if (p.new) {
+          currentLojaOffline = p.new.offline_data || null;
+          applyBridgeToSite();
+        }
+      })
+      .subscribe();
+  } catch (e) {}
+})();
+</script>
+
+<style>
+    @media (max-width:768px) {
+      .cn-modal-backdrop {
+          z-index: 99999999 !important;
+      }
+    }
+</style>
