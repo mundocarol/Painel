@@ -4093,6 +4093,7 @@ async function saveEdits(){
     const{error}=await supabaseOperacao.from('entregas_manuais').update(manualUpdate).eq('id',event.manualId);
     hideLoading();
     if(error){showNotification('❌ Erro ao salvar: '+error.message,'error');return}
+    if(isCancelling)await estornarEstoqueMonteCesta(manualUpdate.numero_pedido||getOrderNumber(currentEventDataForEdit));
     showNotification(isCancelling?'✅ Pedido manual cancelado!':'✅ Alterações salvas!','success');
     await fetchManualOrders();
     rebuildAllEventsList();
