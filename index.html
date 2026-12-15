@@ -1135,6 +1135,21 @@ async function estornarEstoqueMonteCesta(orderNum){
     await supabaseMonteCesta.rpc('estornar_estoque_pedido',{p_numero_pedido:String(orderNum).trim()});
   }catch(e){console.warn('Aviso estorno Monte sua Cesta:',e)}
 }
+  let mcResumosCache={};
+async function fetchMcResumosFallback(){
+  if(!supabaseMonteCesta)return;
+  try{
+    const{data,error}=await supabaseMonteCesta.rpc('get_resumos_mc_painel');
+    if(!error&&Array.isArray(data)){
+      mcResumosCache={};
+      data.forEach(r=>{
+        if(r.numero_pedido&&r.resumo_itens){
+          mcResumosCache[String(r.numero_pedido).trim()]=r.resumo_itens;
+        }
+      });
+    }
+  }catch(e){console.warn('Aviso resumos MC:',e)}
+}
 
 let paymentsByLinkId={};
 let paymentsByOrderNum={};
@@ -1157,6 +1172,7 @@ let currentPrintEventData=null;
 let currentActionType='';
 let generatedPrintCode='';
 let itemsCache={};
+  
 let existingConferenteName='';
 let currentEventDataForEdit=null;
 let refreshInterval=null;
@@ -1550,11 +1566,15 @@ function rebuildAllEventsList(){
   });
   allEvents=sortEventsByDeliveryTime(allEvents);
 
-  itemsCache={};
-  allEvents.forEach(event=>{
-    const items=getItemsFromColunaV(event.data);
-    if(String(items).trim()!==''){itemsCache[event.uid]=items}
-  });
+ itemsCache={};
+allEvents.forEach(event=>{
+ let items=getItemsFromColunaV(event.data);
+ if(String(items).trim()===''){
+   const ordNum=getOrderNumber(event.data);
+   if(ordNum&&mcResumosCache[ordNum])items=mcResumosCache[ordNum];
+ }
+ if(String(items).trim()!==''){itemsCache[event.uid]=items}
+});
   updateUnprintedCount();
   checkForDuplicates();
 }
@@ -2050,7 +2070,8 @@ async function fetchData(){
       fetchSupabasePayments(),
       fetchManualOrders(),
       fetchPedidosCodigos(),
-      fetchRotasAndItens()
+   fetchRotasAndItens(),
+   fetchMcResumosFallback()
     ]);
     if(!response.ok)throw new Error(`HTTP ${response.status}`);
     const data=await response.json();
