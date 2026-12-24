@@ -520,8 +520,50 @@ input:focus, textarea:focus { outline: none; border-color: var(--primary); }
     </div>
   </div>
 
-  <!-- ABA 2: ROTAS PADRÃO DA SEMANA -->
+ <!-- ABA 2: ROTAS PADRÃO DA SEMANA -->
   <div id="panelRoutes" class="panel">
+    <div class="card" style="border:2px solid #fbcfe8;background:#fffafd;">
+      <div class="card-title">
+        <span><i class="fas fa-shield-alt"></i> Travas de Horário de Corte (Pedido de Venda + Loja Integrada)</span>
+      </div>
+      <p style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">
+        Define até que horas o cliente pode agendar a <strong>1ª rota do próximo dia ativo</strong>. Vale para os dois sites ao clicar em <strong>Salvar Tudo</strong>.
+      </p>
+      <div class="item-box" style="background:#fff;">
+        <label class="check-line">
+          <input type="checkbox" id="routeCutWeekEnabled" onchange="config.li.weekdayCutoffEnabled=this.checked;markDirty()">
+          Travar 1ª rota do dia seguinte (Segunda a Sexta)
+        </label>
+        <div class="field" style="margin-bottom:10px;max-width:180px;">
+          <label>Horário de corte (Seg–Sex)</label>
+          <input type="time" id="routeCutWeekTime" oninput="config.li.weekdayCutoff=this.value;markDirty()">
+        </div>
+
+        <label class="check-line">
+          <input type="checkbox" id="routeCutSatEnabled" onchange="config.li.saturdayCutoffEnabled=this.checked;markDirty()">
+          Travar 1ª rota do próximo dia ativo no Sábado
+        </label>
+        <div class="form-grid" style="margin-bottom:8px;">
+          <div class="field">
+            <label>Horário de corte (Sábado)</label>
+            <input type="time" id="routeCutSatTime" oninput="config.li.saturdayCutoff=this.value;markDirty()">
+          </div>
+          <label class="check-line" style="margin-top:14px;">
+            <input type="checkbox" id="routeCutSatSameDay" onchange="config.li.saturdayCloseSameDay=this.checked;markDirty()">
+            Encerrar entregas de Sábado após esse horário
+          </label>
+        </div>
+
+        <label class="check-line">
+          <input type="checkbox" id="routeCutSunEnabled" onchange="config.li.sundayCutoffEnabled=this.checked;markDirty()">
+          Encerrar Domingo após o corte de Sábado
+        </label>
+        <div class="field" style="max-width:180px;">
+          <label>Horário Sábado p/ Domingo</label>
+          <input type="time" id="routeCutSunTime" oninput="config.li.sundaySaturdayCutoff=this.value;markDirty()">
+        </div>
+      </div>
+    </div>
     <div class="card">
       <div class="card-title">
         <span><i class="fas fa-briefcase"></i> Terça a Sexta (Comercial)</span>
@@ -1409,6 +1451,15 @@ function renderActiveSummary() {
 
 // ROTAS PADRÃO
 function renderStandardRoutes() {
+  const li = config.li || {};
+  document.getElementById('routeCutWeekEnabled').checked = !!li.weekdayCutoffEnabled;
+  document.getElementById('routeCutWeekTime').value = li.weekdayCutoff || '17:00';
+  document.getElementById('routeCutSatEnabled').checked = !!li.saturdayCutoffEnabled;
+  document.getElementById('routeCutSatTime').value = li.saturdayCutoff || '12:00';
+  document.getElementById('routeCutSatSameDay').checked = !!li.saturdayCloseSameDay;
+  document.getElementById('routeCutSunEnabled').checked = !!li.sundayCutoffEnabled;
+  document.getElementById('routeCutSunTime').value = li.sundaySaturdayCutoff || '12:00';
+
   renderStdGroup('tuesdayToFriday', 'stdTuesdayList');
   renderStdGroup('mondaySaturdayHoliday', 'stdWeekendList');
   renderStdGroup('sundayUnlocked', 'stdSundayList');
@@ -1503,9 +1554,21 @@ function updateZipRanges(raw) {
 }
 
 // GERADOR AUTOMÁTICO DO CÓDIGO DA LOJA INTEGRADA (ESPELHO COMPLETO DO PEDIDO DE VENDA)
+// GERADOR AUTOMÁTICO DO CÓDIGO DA LOJA INTEGRADA (ESPELHO COMPLETO DO PEDIDO DE VENDA)
 function buildLojaIntegradaCode() {
   const closedSet = new Set((config.closedDays || []).map(d => d.date).filter(Boolean));
   const toPeriods = arr => (arr || []).map(r => `${r.start} às ${r.end}`);
+  const cutoffActive = !!(config.li.weekdayCutoffEnabled || config.li.saturdayCutoffEnabled);
+
+  function buildSafePeriods(baseRoutes, blockedSet) {
+    const remaining = toPeriods((baseRoutes || []).filter(r => !blockedSet.has(r.start)));
+    if (remaining.length === 0) return [];
+    const firstStart = baseRoutes && baseRoutes[0] ? baseRoutes[0].start : null;
+    if (cutoffActive && firstStart && blockedSet.has(firstStart)) {
+      return [remaining[0], ...remaining];
+    }
+    return remaining;
+  }
 
   const comercialPeriods = toPeriods(config.routes.tuesdayToFriday);
   const weekendPeriods = toPeriods(config.routes.mondaySaturdayHoliday);
@@ -1522,16 +1585,16 @@ function buildLojaIntegradaCode() {
     if (!sd.date || closedSet.has(sd.date)) return;
     handledDates.add(sd.date);
     const blocked = new Set((config.blockedSlots && config.blockedSlots[sd.date]) || []);
-    const remaining = toPeriods((sd.horarios || []).filter(h => !blocked.has(h.start)));
-    if (remaining.length === 0) {
-      closedSet.add(sd.date); // Todas as rotas lotaram -> fecha o dia na LI
+    const safePeriods = buildSafePeriods(sd.horarios || [], blocked);
+    if (safePeriods.length === 0) {
+      closedSet.add(sd.date);
       return;
     }
     liSpecialDates.push({
       day: [ymdToBr(sd.date)],
       name: `Local / Região - ${sd.descricao || 'Data Especial'}`,
       range: { min: '00000-000', max: '99999-999' },
-      intervals: { periods: remaining, fsPeriods: remaining, max: Number(sd.liMax || 60) }
+      intervals: { periods: safePeriods, fsPeriods: safePeriods, max: Number(sd.liMax || 60) }
     });
   });
 
@@ -1545,11 +1608,11 @@ function buildLojaIntegradaCode() {
     if (st.mode === 'closed' || st.mode === 'sunday_closed') return;
 
     const blockedSet = new Set(arrBlocked);
-    const remaining = toPeriods((st.baseRoutes || []).filter(r => !blockedSet.has(r.start)));
+    const safePeriods = buildSafePeriods(st.baseRoutes || [], blockedSet);
     handledDates.add(ymd);
 
-    if (remaining.length === 0) {
-      closedSet.add(ymd); // Todas as rotas daquele dia foram bloqueadas -> fecha o dia na LI
+    if (safePeriods.length === 0) {
+      closedSet.add(ymd);
       return;
     }
 
@@ -1557,7 +1620,7 @@ function buildLojaIntegradaCode() {
       day: [ymdToBr(ymd)],
       name: `Local / Região - Fechamento Urgente (${ymdToBr(ymd)})`,
       range: { min: '00000-000', max: '99999-999' },
-      intervals: { periods: remaining, fsPeriods: remaining, max: 60 }
+      intervals: { periods: safePeriods, fsPeriods: safePeriods, max: 60 }
     });
   });
 
